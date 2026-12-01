@@ -24,12 +24,12 @@ class SqlGeneration(BaseModel):
             raise ValueError("Generated SQL cannot be empty")
         return value.strip()
 
-
 def generate_structured_sql(
     question: str,
     db_path: Path = DB_PATH,
     client=None,
-    schema: dict | None = None
+    schema: dict | None = None,
+    instructions: str | None = None,
 ) -> SqlGeneration:
 
     if not question.strip():
@@ -48,19 +48,26 @@ def generate_structured_sql(
         from groq import Groq
         client = Groq()
 
+    system_instructions = (
+        "You are a Text-to-SQL assistant. "
+        "Generate one SQLite SELECT query using only "
+        "the supplied database schema. "
+        "Return SQL and a brief explanation. "
+        "Never generate data-modifying statements. "
+        "Do not include markdown."
+    )
+
+    if instructions:
+        system_instructions += (
+            f"\nSpecialist instructions:\n{instructions}"
+        )
+
     response = client.chat.completions.create(
         model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         messages=[
             {
                 "role": "system",
-                "content": (
-                    "You are a Text-to-SQL assistant. "
-                    "Generate one SQLite SELECT query using only "
-                    "the supplied database schema. "
-                    "Return SQL and a brief explanation. "
-                    "Never generate data-modifying statements. "
-                    "Do not include markdown."
-                ),
+                "content": system_instructions,
             },
             {
                 "role": "user",

@@ -167,5 +167,71 @@ class AgentGraphTests(unittest.TestCase):
                 })
 
         self.assertEqual(mock_generator.call_count, 1)
+
+    def test_product_agent_executes_query(self):
+        generated = SqlGeneration(
+            sql="SELECT name FROM products ORDER BY name",
+            explanation="Lists products.",
+        )
+
+        with patch(
+            "agent_graph.generate_domain_sql",
+            return_value=generated,
+        ) as mock_agent:
+            state = build_graph().invoke({
+                "question": "List products",
+                "domain": "products",
+                "db_path": self.db_path,
+            })
+
+        self.assertEqual(
+            state["result"]["rows"],
+            [["Keyboard"], ["Mouse"], ["USB Hub"]],
+        )
+        self.assertEqual(
+            mock_agent.call_args.kwargs["domain"],
+            "products",
+        )
+        self.assertEqual(state["attempts"], 1)
+
+    def test_specialist_preserved_during_repair(self):
+        responses = [
+            SqlGeneration(
+                sql="SELECT fake_column FROM products",
+                explanation="Incorrect query.",
+            ),
+            SqlGeneration(
+                sql="SELECT name FROM products ORDER BY name",
+                explanation="Corrected query.",
+            ),
+        ]
+
+        with patch(
+            "agent_graph.generate_domain_sql",
+            side_effect=responses,
+        ) as mock_agent:
+            state = build_graph().invoke({
+                "question": "List products",
+                "domain": "products",
+                "db_path": self.db_path,
+            })
+
+        self.assertEqual(state["attempts"], 2)
+        self.assertIsNone(state["error"])
+        self.assertEqual(mock_agent.call_count, 2)
+
+        for call in mock_agent.call_args_list:
+            self.assertEqual(
+                call.kwargs["domain"], "products"
+            )
+
+    def test_unknown_domain_is_rejected(self):
+        with self.assertRaises(ValueError):
+            build_graph().invoke({
+                "question": "List customers",
+                "domain": "invalid",
+                "db_path": self.db_path,
+            })
+    
 if __name__ == "__main__":
     unittest.main()
