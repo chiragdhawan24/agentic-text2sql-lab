@@ -13,6 +13,7 @@ from llm_sql import generate_structured_sql
 from sql_tool import execute_read_only_sql
 
 from domain_agents import generate_domain_sql
+from router_agent import route_question
 
 # Initial execution + maximum 2 repair attempts
 MAX_ATTEMPTS = 3
@@ -41,6 +42,7 @@ class AgentState(TypedDict, total=False):
     error: str | None
     attempts: int
     domain: str
+    routing_reason: str
 
 
 # Node 1: Inspect database schema
@@ -171,12 +173,29 @@ def repair_sql_node(state: AgentState) -> dict:
         "explanation": generation.explanation,
     }
 
+def router_node(state: AgentState) -> dict:
+        decision = route_question(state["question"])
+
+        return {
+            "domain": decision.domain,
+            "routing_reason": decision.reason,
+        }
+
+
+def route_after_schema(state: AgentState) -> str:
+        domain = state.get("domain", "general")
+
+        if domain == "auto":
+            return "router_agent"
+
+        return choose_domain(state)
 
 # Assemble the graph
 def build_graph():
     workflow = StateGraph(AgentState)
 
     workflow.add_node("inspect_schema", inspect_schema_node)
+    workflow.add_node("router_agent", router_node)
     workflow.add_node("generate_sql", generate_sql_node)
 
     workflow.add_node(
@@ -197,27 +216,34 @@ def build_graph():
 
     workflow.add_edge(START, "inspect_schema")
 
-    # Manual domain selection for Step 8
+    domain_paths = {
+        "general": "generate_sql",
+        "customers": "customers_agent",
+        "orders": "orders_agent",
+        "products": "products_agent",
+    }
+
+    # Automatically route or respect manual selection.
     workflow.add_conditional_edges(
         "inspect_schema",
-        choose_domain,
+        route_after_schema,
         {
-            "general": "generate_sql",
-            "customers": "customers_agent",
-            "orders": "orders_agent",
-            "products": "products_agent",
+            "router_agent": "router_agent",
+            **domain_paths,
         },
     )
 
-    for node in (
-        "generate_sql",
-        "customers_agent",
-        "orders_agent",
-        "products_agent",
-    ):
+    # Router Agent delegates to a specialist.
+    workflow.add_conditional_edges(
+        "router_agent",
+        choose_domain,
+        domain_paths,
+    )
+
+    for node in domain_paths.values():
         workflow.add_edge(node, "execute_sql")
 
-    # Preserve Step 7's error-recovery loop
+    # Preserve the self-repair loop.
     workflow.add_conditional_edges(
         "execute_sql",
         route_after_execution,
@@ -238,8 +264,8 @@ if __name__ == "__main__":
     parser.add_argument("question", nargs="+")
     parser.add_argument(
         "--domain",
-        choices=["general", "customers", "orders", "products"],
-        default="general",
+        choices=["auto", "general", "customers", "orders", "products"],
+        default="auto",
     )
 
     args = parser.parse_args()
@@ -250,10 +276,12 @@ if __name__ == "__main__":
         "question": question,
         "domain": args.domain,
     })
+    
 
     print(json.dumps({
         "question": state["question"],
-        "domain": args.domain,
+        "domain": state["domain"],
+        "routing_reason": state.get("routing_reason", "Manual selection"),
         "sql": state["sql"],
         "explanation": state["explanation"],
         "attempts": state["attempts"],

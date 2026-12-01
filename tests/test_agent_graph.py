@@ -8,6 +8,7 @@ from app import initialize_db
 from agent_graph import build_graph
 from llm_sql import SqlGeneration
 
+from router_agent import RoutingDecision
 
 class AgentGraphTests(unittest.TestCase):
     def setUp(self):
@@ -233,5 +234,95 @@ class AgentGraphTests(unittest.TestCase):
                 "db_path": self.db_path,
             })
     
+    def test_automatic_product_routing(self):
+        decision = RoutingDecision(
+            domain="products",
+            reason="Product-related question.",
+        )
+
+        generated = SqlGeneration(
+            sql="SELECT name FROM products ORDER BY name",
+            explanation="Lists products.",
+        )
+
+        with patch(
+            "agent_graph.route_question",
+            return_value=decision,
+        ) as mock_router, patch(
+            "agent_graph.generate_domain_sql",
+            return_value=generated,
+        ) as mock_agent:
+            state = build_graph().invoke({
+                "question": "List products",
+                "domain": "auto",
+                "db_path": self.db_path,
+            })
+
+        self.assertEqual(state["domain"], "products")
+        self.assertEqual(
+            state["result"]["rows"],
+            [["Keyboard"], ["Mouse"], ["USB Hub"]],
+        )
+        mock_router.assert_called_once()
+        self.assertEqual(
+            mock_agent.call_args.kwargs["domain"], "products"
+        )
+
+    def test_general_fallback_for_cross_domain_question(self):
+        decision = RoutingDecision(
+            domain="general",
+            reason="Requires customer and product tables.",
+        )
+
+        generated = SqlGeneration(
+            sql=(
+                "SELECT c.name, p.name FROM customers c "
+                "JOIN orders o ON c.customer_id = o.customer_id "
+                "JOIN order_items oi ON o.order_id = oi.order_id "
+                "JOIN products p ON oi.product_id = p.product_id "
+                "ORDER BY c.name, p.name"
+            ),
+            explanation="Lists customers and purchased products.",
+        )
+
+        with patch(
+            "agent_graph.route_question",
+            return_value=decision,
+        ), patch(
+            "agent_graph.generate_structured_sql",
+            return_value=generated,
+        ) as mock_generator:
+            state = build_graph().invoke({
+                "question": "Show customers and their purchased products",
+                "domain": "auto",
+                "db_path": self.db_path,
+            })
+
+        self.assertEqual(state["domain"], "general")
+        self.assertEqual(len(state["result"]["rows"]), 3)
+        mock_generator.assert_called_once()
+
+    def test_manual_selection_skips_router(self):
+        generated = SqlGeneration(
+            sql="SELECT COUNT(*) FROM products",
+            explanation="Counts products.",
+        )
+
+        with patch(
+            "agent_graph.route_question"
+        ) as mock_router, patch(
+            "agent_graph.generate_domain_sql",
+            return_value=generated,
+        ):
+            state = build_graph().invoke({
+                "question": "Count products",
+                "domain": "products",
+                "db_path": self.db_path,
+            })
+
+        mock_router.assert_not_called()
+        self.assertEqual(state["domain"], "products")
+        self.assertEqual(state["result"]["rows"], [[3]])
+
 if __name__ == "__main__":
     unittest.main()
