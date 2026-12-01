@@ -16,3 +16,7 @@ retrieval.
 - LangGraph
 - LangChain
 - RAG
+
+## Project Workflow
+
+![Workflow Architecture](images/Workflow_Architecture.png)
