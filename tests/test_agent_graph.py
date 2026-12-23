@@ -9,6 +9,7 @@ from agent_graph import build_graph
 from llm_sql import SqlGeneration
 
 from router_agent import RoutingDecision
+from schema_tool import inspect_database_schema
 
 class AgentGraphTests(unittest.TestCase):
     def setUp(self):
@@ -323,6 +324,79 @@ class AgentGraphTests(unittest.TestCase):
         mock_router.assert_not_called()
         self.assertEqual(state["domain"], "products")
         self.assertEqual(state["result"]["rows"], [[3]])
+
+    def test_rag_supplies_schema_to_general_agent(self):
+        schema = inspect_database_schema(self.db_path)
+
+        retrieved = {
+            "order_items": schema["order_items"]
+        }
+
+        generated = SqlGeneration(
+            sql="SELECT SUM(quantity * unit_price) FROM order_items",
+            explanation="Calculates revenue.",
+        )
+
+        with patch(
+            "agent_graph.retrieve_schema",
+            return_value=retrieved,
+        ) as mock_retriever, patch(
+            "agent_graph.generate_structured_sql",
+            return_value=generated,
+        ) as mock_generator:
+            state = build_graph().invoke({
+                "question": "Total revenue?",
+                "domain": "general",
+                "rag_enabled": True,
+                "db_path": self.db_path,
+            })
+
+        mock_retriever.assert_called_once()
+        self.assertEqual(
+            mock_generator.call_args.kwargs["schema"],
+            retrieved,
+        )
+        self.assertEqual(state["result"]["rows"], [[320.0]])
+
+    def test_rag_supplies_schema_to_specialist(self):
+        schema = inspect_database_schema(self.db_path)
+
+        retrieved = {
+            "products": schema["products"]
+        }
+
+        generated = SqlGeneration(
+            sql="SELECT name FROM products ORDER BY name",
+            explanation="Lists products.",
+        )
+
+        with patch(
+            "agent_graph.retrieve_schema",
+            return_value=retrieved,
+        ) as mock_retriever, patch(
+            "agent_graph.generate_domain_sql",
+            return_value=generated,
+        ) as mock_agent:
+            state = build_graph().invoke({
+                "question": "List products",
+                "domain": "products",
+                "rag_enabled": True,
+                "db_path": self.db_path,
+            })
+
+        candidate_schema = (
+            mock_retriever.call_args.kwargs["schema"]
+        )
+
+        self.assertEqual(
+            set(candidate_schema),
+            {"products", "order_items"},
+        )
+        self.assertEqual(
+            mock_agent.call_args.kwargs["retrieved_schema"],
+            retrieved,
+        )
+        self.assertEqual(len(state["result"]["rows"]), 3)
 
 if __name__ == "__main__":
     unittest.main()

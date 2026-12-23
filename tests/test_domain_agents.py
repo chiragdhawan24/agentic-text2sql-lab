@@ -62,6 +62,32 @@ class DomainAgentTests(unittest.TestCase):
                 "Test", "products", {}, self.db_path
             )
 
+    def test_specialist_uses_retrieved_schema(self):
+        retrieved = {
+            "products": self.schema["products"]
+        }
+
+        generated = SqlGeneration(
+            sql="SELECT name FROM products",
+            explanation="Lists products.",
+        )
+
+        with patch(
+            "domain_agents.generate_structured_sql",
+            return_value=generated,
+        ) as mock_generator:
+            generate_domain_sql(
+                "List products",
+                "products",
+                self.schema,
+                self.db_path,
+                retrieved_schema=retrieved,
+            )
+
+        self.assertEqual(
+            set(mock_generator.call_args.kwargs["schema"]),
+            {"products"},
+        )
 
 if __name__ == "__main__":
     unittest.main()

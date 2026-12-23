@@ -31,12 +31,12 @@ DOMAIN_CONFIG = {
     },
 }
 
-
 def generate_domain_sql(
     question: str,
     domain: str,
     schema: dict,
     db_path: Path = DB_PATH,
+    retrieved_schema: dict | None = None,
 ) -> SqlGeneration:
     if domain not in DOMAIN_CONFIG:
         raise ValueError(f"Unknown domain: {domain}")
@@ -55,7 +55,11 @@ def generate_domain_sql(
     scoped_schema = {
         table: schema[table]
         for table in config["tables"]
+        if retrieved_schema is None or table in retrieved_schema
     }
+
+    if not scoped_schema:
+        raise ValueError("No relevant tables retrieved")
 
     return generate_structured_sql(
         question=question,

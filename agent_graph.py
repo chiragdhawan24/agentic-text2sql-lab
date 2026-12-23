@@ -15,6 +15,9 @@ from sql_tool import execute_read_only_sql
 from domain_agents import generate_domain_sql
 from router_agent import route_question
 
+from domain_agents import DOMAIN_CONFIG
+from schema_rag import retrieve_schema
+
 # Initial execution + maximum 2 repair attempts
 MAX_ATTEMPTS = 3
 
@@ -43,6 +46,8 @@ class AgentState(TypedDict, total=False):
     attempts: int
     domain: str
     routing_reason: str
+    retrieved_schema: dict[str, Any] | None
+    rag_enabled: bool
 
 
 # Node 1: Inspect database schema
@@ -64,7 +69,7 @@ def generate_sql_node(state: AgentState) -> dict:
     generation = generate_structured_sql(
         question=state["question"],
         db_path=state.get("db_path", DB_PATH),
-        schema=state["schema"],
+        schema=state.get("retrieved_schema") or state["schema"],
     )
 
     return {
@@ -81,6 +86,7 @@ def specialist_sql_node(state: AgentState, domain: str) -> dict:
         domain=domain,
         schema=state["schema"],
         db_path=state.get("db_path", DB_PATH),
+        retrieved_schema=state.get("retrieved_schema"),
     )
 
     return {
@@ -183,12 +189,10 @@ def router_node(state: AgentState) -> dict:
 
 
 def route_after_schema(state: AgentState) -> str:
-        domain = state.get("domain", "general")
+    if state.get("domain", "general") == "auto":
+        return "router_agent"
 
-        if domain == "auto":
-            return "router_agent"
-
-        return choose_domain(state)
+    return "retrieve_schema"
 
 # Assemble the graph
 def build_graph():
@@ -196,6 +200,7 @@ def build_graph():
 
     workflow.add_node("inspect_schema", inspect_schema_node)
     workflow.add_node("router_agent", router_node)
+    workflow.add_node("retrieve_schema", retrieve_schema_node)
     workflow.add_node("generate_sql", generate_sql_node)
 
     workflow.add_node(
@@ -223,19 +228,19 @@ def build_graph():
         "products": "products_agent",
     }
 
-    # Automatically route or respect manual selection.
     workflow.add_conditional_edges(
         "inspect_schema",
         route_after_schema,
         {
             "router_agent": "router_agent",
-            **domain_paths,
+            "retrieve_schema": "retrieve_schema",
         },
     )
 
-    # Router Agent delegates to a specialist.
+    workflow.add_edge("router_agent", "retrieve_schema")
+
     workflow.add_conditional_edges(
-        "router_agent",
+        "retrieve_schema",
         choose_domain,
         domain_paths,
     )
@@ -243,7 +248,6 @@ def build_graph():
     for node in domain_paths.values():
         workflow.add_edge(node, "execute_sql")
 
-    # Preserve the self-repair loop.
     workflow.add_conditional_edges(
         "execute_sql",
         route_after_execution,
@@ -257,6 +261,31 @@ def build_graph():
 
     return workflow.compile()
 
+def retrieve_schema_node(state: AgentState) -> dict:
+    # Preserve existing programmatic behavior unless enabled.
+    if not state.get("rag_enabled", False):
+        return {"retrieved_schema": None}
+
+    domain = choose_domain(state)
+
+    candidate_schema = state["schema"]
+
+    if domain != "general":
+        allowed_tables = DOMAIN_CONFIG[domain]["tables"]
+
+        candidate_schema = {
+            name: metadata
+            for name, metadata in state["schema"].items()
+            if name in allowed_tables
+        }
+
+    retrieved = retrieve_schema(
+        question=state["question"],
+        schema=candidate_schema,
+        top_k=2,
+    )
+
+    return {"retrieved_schema": retrieved}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -267,17 +296,21 @@ if __name__ == "__main__":
         choices=["auto", "general", "customers", "orders", "products"],
         default="auto",
     )
-
+    parser.add_argument(
+        "--no-rag",
+        action="store_true",
+        help="Disable semantic schema retrieval",
+    )
     args = parser.parse_args()
 
     question = " ".join(args.question)
-
+    
     state = build_graph().invoke({
         "question": question,
         "domain": args.domain,
+        "rag_enabled": not args.no_rag,
     })
     
-
     print(json.dumps({
         "question": state["question"],
         "domain": state["domain"],
@@ -287,6 +320,7 @@ if __name__ == "__main__":
         "attempts": state["attempts"],
         "error": state.get("error"),
         "result": state.get("result"),
+        "retrieved_tables": list((state.get("retrieved_schema") or state["schema"]).keys()),
     }, indent=2))
 
     if state.get("error"):
